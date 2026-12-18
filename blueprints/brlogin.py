@@ -355,6 +355,12 @@ def _broker_callback(broker, para=None):
             aliceblue_login_url = f"https://ant.aliceblueonline.com/?appcode={appcode}"
             return redirect(aliceblue_login_url)
 
+    elif broker == "aetram":
+        code = "aetram"
+        logger.debug("Aetram Trades broker - authentication initiated")
+        auth_token, feed_token, user_id, error_message = auth_function(code)
+        forward_url = "broker.html"
+
     elif broker == "fivepaisaxts":
         code = "fivepaisaxts"
         logger.debug("FivePaisaXTS broker - authentication initiated")

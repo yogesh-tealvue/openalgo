@@ -68,6 +68,12 @@ class BrokerKey(Base):
     # secret). Empty means its default plan, the first one
     # utils/broker_setup_guide.py lists.
     rate_plan = Column(String(30), nullable=True)
+    # XTS server settings a broker can configure in Broker Configuration
+    # (Aetram Trades): the XTS base URL and the market data path
+    # (/apimarketdata or /apibinarymarketdata), in plain text. Empty means the
+    # .env fallback, then the default. See broker/aetram/baseurl.py.
+    xts_base_url = Column(String(500), nullable=True)
+    xts_marketdata_path = Column(String(50), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -118,7 +124,8 @@ def ensure_broker_keys_columns(target_engine=None):
     """Add the columns broker_keys gained after it was first created.
 
     Run at startup and by upgrade/migrate_broker_keys.py, for an install that
-    created the table before rate_plan existed. The column starts empty, which
+    created the table before rate_plan, xts_base_url or xts_marketdata_path
+    existed. The column starts empty, which
     means every broker's default plan, so there is nothing to backfill.
     Idempotent.
 
@@ -137,6 +144,14 @@ def ensure_broker_keys_columns(target_engine=None):
         with target_engine.begin() as conn:
             conn.execute(text("ALTER TABLE broker_keys ADD COLUMN rate_plan VARCHAR(30)"))
         added.append("rate_plan")
+    for name, ddl in (
+        ("xts_base_url", "VARCHAR(500)"),
+        ("xts_marketdata_path", "VARCHAR(50)"),
+    ):
+        if name not in present:
+            with target_engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE broker_keys ADD COLUMN {name} {ddl}"))
+            added.append(name)
     return added
 
 
@@ -493,6 +508,56 @@ def save_rate_plan(broker, plan):
     except Exception:
         db_session.rollback()
         logger.exception(f"Could not save the API plan for {broker}")
+        return False
+    finally:
+        db_session.remove()
+
+
+def get_xts_settings(broker):
+    """The XTS base URL and market data path saved for a broker in Broker Configuration.
+
+    Returns:
+        tuple[str, str]: (base URL, market data path); each "" when not saved,
+        and both "" when the table or the columns do not exist yet.
+    """
+    try:
+        row = BrokerKey.query.filter_by(broker=broker).first()
+        if row is None:
+            return "", ""
+        return (row.xts_base_url or ""), (row.xts_marketdata_path or "")
+    except Exception as exc:
+        if not _table_missing(exc) and "no such column" not in str(exc).lower():
+            logger.exception(f"Could not read the XTS settings saved for {broker}")
+        return "", ""
+    finally:
+        db_session.remove()
+
+
+def save_xts_settings(broker, base_url=None, marketdata_path=None):
+    """Save the XTS base URL and/or market data path for a broker.
+
+    None leaves a value as it is; "" clears it, so the .env fallback or the
+    default applies again. A broker with no saved keys gets a row holding
+    these settings alone, as a chosen API plan does.
+
+    Returns:
+        bool: True when saved.
+    """
+    try:
+        row = BrokerKey.query.filter_by(broker=broker).first()
+        if row is None:
+            row = BrokerKey(broker=broker)
+            db_session.add(row)
+        if base_url is not None:
+            row.xts_base_url = base_url
+        if marketdata_path is not None:
+            row.xts_marketdata_path = marketdata_path
+        row.updated_at = datetime.utcnow()
+        db_session.commit()
+        return True
+    except Exception:
+        db_session.rollback()
+        logger.exception(f"Could not save the XTS settings for {broker}")
         return False
     finally:
         db_session.remove()

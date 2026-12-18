@@ -8,6 +8,7 @@ import {
   type BrokerKeyField,
   type BrokerKeyName,
   type BrokerKeyUpdate,
+  type BrokerXtsSetting,
   brokerConfigApi,
   brokerStatus,
 } from '@/api/broker-config'
@@ -109,6 +110,8 @@ export default function BrokerConfig() {
   const [confirmNewKeys, setConfirmNewKeys] = useState(false)
   const [forgetting, setForgetting] = useState(false)
   const [planSaving, setPlanSaving] = useState(false)
+  // XTS server settings (Aetram Trades): drafts, null until edited.
+  const [xtsDrafts, setXtsDrafts] = useState<Partial<Record<BrokerXtsSetting['key'], string>>>({})
 
   const list = useQuery({
     queryKey: ['broker-list'],
@@ -143,6 +146,7 @@ export default function BrokerConfig() {
   if (draftsFor !== selected) {
     setDraftsFor(selected)
     setDrafts({})
+    setXtsDrafts({})
     setMessage(null)
     setError(null)
   }
@@ -184,8 +188,23 @@ export default function BrokerConfig() {
   const redirectChanged =
     Boolean(broker?.redirect_url) && redirectDraft.trim() !== (broker?.redirect_url ?? '')
 
+  const xtsSettings = broker?.xts_settings ?? []
+  const xtsShown = (s: BrokerXtsSetting) =>
+    xtsDrafts[s.key] ?? (s.type === 'select' ? s.value || s.default : s.saved)
+  const xtsChanged = (s: BrokerXtsSetting) => {
+    const draft = xtsDrafts[s.key]
+    if (draft === undefined) return false
+    const v = draft.trim()
+    if (s.type === 'select') return v !== (s.value || s.default)
+    // An empty URL clears the saved one only when one is saved.
+    return v !== s.saved
+  }
+
   const update = (): BrokerKeyUpdate => {
     const out: BrokerKeyUpdate = {}
+    for (const s of xtsSettings) {
+      if (xtsChanged(s)) out[s.key] = (xtsDrafts[s.key] ?? '').trim()
+    }
     for (const f of broker?.fields ?? []) {
       const v = drafts[f.key]?.trim()
       if (v) out[f.key] = v
@@ -234,6 +253,7 @@ export default function BrokerConfig() {
       if (outcome.signed_out) endedLocally()
       if (stillHere()) {
         setDrafts({})
+        setXtsDrafts({})
         setMessage(outcome.message)
       }
     } catch (err) {
@@ -408,6 +428,61 @@ export default function BrokerConfig() {
                       </div>
                     </div>
                   )}
+
+                  {xtsSettings.map((s) => {
+                    const id = `broker-setting-${s.key}`
+                    const sourceNote =
+                      s.source === 'env'
+                        ? `Using ${s.env_vars[0] ?? '.env'} from the .env file: ${s.value}`
+                        : s.source === 'default' && s.type !== 'select'
+                          ? 'Not set yet.'
+                          : ''
+                    return (
+                      <div className="space-y-2" key={`${broker.id}-${s.key}`}>
+                        <Label htmlFor={id}>
+                          {s.label}
+                          {!s.required && (
+                            <span className="ml-1 text-muted-foreground">(optional)</span>
+                          )}
+                        </Label>
+                        {s.type === 'select' ? (
+                          <select
+                            id={id}
+                            value={xtsShown(s)}
+                            onChange={(e) =>
+                              setXtsDrafts((d) => ({ ...d, [s.key]: e.target.value }))
+                            }
+                            className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground shadow-xs focus-visible:border-ring focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                          >
+                            {s.options?.map((o) => (
+                              <option key={o.id} value={o.id}>
+                                {o.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <Input
+                            id={id}
+                            type="url"
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={xtsShown(s)}
+                            onChange={(e) =>
+                              setXtsDrafts((d) => ({ ...d, [s.key]: e.target.value }))
+                            }
+                            placeholder={s.placeholder}
+                          />
+                        )}
+                        <p className="text-xs text-muted-foreground">
+                          {s.hint}
+                          {sourceNote ? ` ${sourceNote}` : ''}
+                          {s.type !== 'select' && s.saved
+                            ? ' Clear it to go back to the .env value.'
+                            : ''}
+                        </p>
+                      </div>
+                    )
+                  })}
 
                   {(broker.rate_plans?.length ?? 0) > 0 && (
                     <div className="space-y-2">

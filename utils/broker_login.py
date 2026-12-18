@@ -51,6 +51,7 @@ CALLBACK_START_BROKERS = frozenset(
     {
         "fivepaisa",
         "fivepaisaxts",
+        "aetram",
         "aliceblue",
         "angel",
         "mstock",

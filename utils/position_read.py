@@ -40,6 +40,7 @@ logger = get_logger(__name__)
 # The names traders see for each plugin, matching the broker picker on the
 # login page (frontend/src/pages/BrokerSelect.tsx).
 BROKER_DISPLAY_NAMES = {
+    "aetram": "Aetram Trades",
     "aliceblue": "Alice Blue",
     "angel": "Angel One",
     "arrow": "Arrow",

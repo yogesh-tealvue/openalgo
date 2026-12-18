@@ -42,6 +42,9 @@ from broker.dhan.streaming.dhan_adapter import DhanWebSocketAdapter
 # Import the fivepaisa_adapter
 from broker.fivepaisa.streaming.fivepaisa_adapter import FivepaisaWebSocketAdapter
 
+# Import the aetram_adapter
+from broker.aetram.streaming.aetram_adapter import AetramWebSocketAdapter
+
 # Import the fivepaisaxts_adapter
 from broker.fivepaisaxts.streaming.fivepaisaxts_adapter import FivepaisaXTSWebSocketAdapter
 
@@ -131,6 +134,7 @@ register_adapter("flattrade", FlattradeWebSocketAdapter)
 register_adapter("shoonya", ShoonyaWebSocketAdapter)
 register_adapter("tradesmart", TradeSmartWebSocketAdapter)
 register_adapter("ibulls", IbullsWebSocketAdapter)
+register_adapter("aetram", AetramWebSocketAdapter)
 register_adapter("compositedge", CompositedgeWebSocketAdapter)
 register_adapter("fivepaisa", FivepaisaWebSocketAdapter)
 register_adapter("fivepaisaxts", FivepaisaXTSWebSocketAdapter)

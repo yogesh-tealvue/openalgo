@@ -46,6 +46,28 @@ export interface RatePlanOption {
   hint: string
 }
 
+/**
+ * An XTS server setting a broker configures in Broker Configuration (Aetram
+ * Trades): its XTS Base URL or its Market Data Path. Not a secret.
+ */
+export interface BrokerXtsSetting {
+  key: 'xts_base_url' | 'xts_marketdata_path'
+  label: string
+  hint: string
+  type: 'url' | 'select'
+  required: boolean
+  placeholder: string
+  default: string
+  /** The .env variables used when nothing is saved here. */
+  env_vars: string[]
+  /** The value in use now. */
+  value: string
+  /** The value saved here, or '' when it comes from .env or the default. */
+  saved: string
+  source: 'saved' | 'env' | 'default' | null
+  options?: { id: string; label: string }[]
+}
+
 /** One broker as the Select Broker and Broker Configuration pages show it. */
 export interface BrokerEntry {
   id: string
@@ -73,6 +95,8 @@ export interface BrokerEntry {
   rate_plans?: RatePlanOption[]
   /** The plan requests are paced for now (brokers with plans only). */
   rate_plan?: string | null
+  /** XTS server settings (Aetram Trades); empty for most brokers. */
+  xts_settings?: BrokerXtsSetting[]
 }
 
 export interface BrokerList {
@@ -91,6 +115,9 @@ export interface BrokerList {
 export type BrokerKeyUpdate = Partial<Record<BrokerKeyName, string>> & {
   /** Sent only when changed; an empty string means the automatic URL. */
   redirect_url?: string
+  /** Sent only when changed; an empty string goes back to the .env fallback or default. */
+  xts_base_url?: string
+  xts_marketdata_path?: string
 }
 
 export interface SaveOutcome {

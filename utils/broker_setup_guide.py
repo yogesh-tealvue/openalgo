@@ -61,6 +61,76 @@ _GENERIC_BANNERS = {
 #: the default (stricter) plan first. The plan chosen is saved in
 #: database.broker_keys_db and read by the broker's rate limiter.
 GUIDES = {
+    "aetram": {
+        "name": "Aetram Trades",
+        "sign_in": "saved_keys",
+        "fields": (
+            {
+                "hint": "The Interactive API app key from your Aetram Trades XTS account.",
+                "key": "api_key",
+                "label": "Interactive App Key",
+                "required": True,
+                "secret": False,
+            },
+            {
+                "hint": "The Interactive API secret key from your Aetram Trades XTS account.",
+                "key": "api_secret",
+                "label": "Interactive Secret Key",
+                "required": True,
+                "secret": True,
+            },
+            {
+                "hint": "The Market Data API app key from the same XTS account. Quotes "
+                "and the live feed need it.",
+                "key": "api_key_market",
+                "label": "Market Data App Key",
+                "required": False,
+                "secret": False,
+            },
+            {
+                "hint": "The Market Data API secret key from the same XTS account.",
+                "key": "api_secret_market",
+                "label": "Market Data Secret Key",
+                "required": False,
+                "secret": True,
+            },
+        ),
+        "banner": "Login with Aetram Trades signs you in with one click using your saved "
+        "Interactive and Market Data keys. Enter your Aetram Trades XTS Base URL below "
+        "and choose the Market Data Path your XTS server uses.",
+        "redirect_hint": "",
+        # XTS server settings shown on Broker Configuration and saved in
+        # database.broker_keys_db (xts_base_url, xts_marketdata_path), read by
+        # broker/aetram/baseurl.py. "env" lists the .env fallbacks.
+        "xts_settings": (
+            {
+                "key": "xts_base_url",
+                "label": "XTS Base URL",
+                "type": "url",
+                "placeholder": "https://xts.yourbroker.com",
+                "hint": "Your Aetram Trades XTS server address, with its port if it has one, "
+                "for example https://xts.aetramtrades.in:3000. Leave out /interactive "
+                "or /apimarketdata.",
+                "env": ("AETRAM_BASE_URL", "XTS_BASE_URL"),
+                "default": "",
+                "required": True,
+            },
+            {
+                "key": "xts_marketdata_path",
+                "label": "Market Data Path",
+                "type": "select",
+                "options": (
+                    {"id": "/apimarketdata", "label": "/apimarketdata"},
+                    {"id": "/apibinarymarketdata", "label": "/apibinarymarketdata"},
+                ),
+                "hint": "The market data API path your XTS server uses. Most XTS servers use "
+                "/apimarketdata; some use /apibinarymarketdata.",
+                "env": ("AETRAM_MARKETDATA_PATH",),
+                "default": "/apimarketdata",
+                "required": False,
+            },
+        ),
+    },
     "aliceblue": {
         "name": "Alice Blue",
         "sign_in": "redirect",
@@ -1155,3 +1225,8 @@ def rate_plans(broker):
 def uses_redirect_url(broker):
     """Whether the broker sends the trader back to a redirect URL."""
     return guide(broker)["sign_in"] == "redirect"
+
+
+def xts_settings(broker):
+    """The XTS server settings a broker configures in Broker Configuration; empty for most."""
+    return GUIDES.get(broker, {}).get("xts_settings", ())

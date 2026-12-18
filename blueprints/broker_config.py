@@ -113,7 +113,58 @@ def _entry(broker, env_values, env_name, live, saved):
         "redirect_hint": hint,
         "source": source if configured else None,
         **_plan_fields(broker),
+        **_xts_fields(broker),
     }
+
+
+def _xts_fields(broker):
+    """The XTS server settings a broker configures here (Aetram Trades), or [].
+
+    Each carries the value in use and where it comes from: "saved" (entered
+    here), "env" (the .env fallback) or "default". None of them is a secret.
+    """
+    import os
+
+    from utils.broker_setup_guide import xts_settings
+
+    specs = xts_settings(broker)
+    if not specs:
+        return {"xts_settings": []}
+    from database.broker_keys_db import get_xts_settings
+
+    saved = dict(
+        zip(("xts_base_url", "xts_marketdata_path"), get_xts_settings(broker), strict=True)
+    )
+    out = []
+    for spec in specs:
+        value, source = saved.get(spec["key"]) or "", "saved"
+        if not value:
+            for name in spec.get("env", ()):
+                env_value = (os.getenv(name) or "").strip()
+                if env_value:
+                    value, source = env_value, "env"
+                    break
+        if not value:
+            value, source = spec.get("default", ""), "default"
+        if not value:
+            source = None
+        item = {
+            "key": spec["key"],
+            "label": spec["label"],
+            "hint": spec["hint"],
+            "type": spec["type"],
+            "required": spec.get("required", False),
+            "placeholder": spec.get("placeholder", ""),
+            "default": spec.get("default", ""),
+            "env_vars": list(spec.get("env", ())),
+            "value": value,
+            "saved": saved.get(spec["key"]) or "",
+            "source": source,
+        }
+        if spec["type"] == "select":
+            item["options"] = [dict(o) for o in spec.get("options", ())]
+        out.append(item)
+    return {"xts_settings": out}
 
 
 def _plan_fields(broker):
@@ -244,9 +295,34 @@ def save_broker(broker):
                 "or use the automatic one."
             )
 
-    if not has_keys and redirect_url is None:
+    from utils.broker_setup_guide import xts_settings
+
+    xts_specs = {spec["key"]: spec for spec in xts_settings(broker)}
+    xts_update = {}  # column -> value; "" clears the saved value
+    for key, spec in xts_specs.items():
+        if key not in data:
+            continue
+        value = _clean(data.get(key))
+        if value is None:
+            return _error("A value contains a line break. Paste it again as a single line.")
+        if len(value) > MAX_REDIRECT_LENGTH:
+            return _error(f"The {spec['label']} is too long.")
+        from broker.aetram.baseurl import normalize_base_url, normalize_marketdata_path
+
+        try:
+            if key == "xts_base_url":
+                value = normalize_base_url(value)
+            elif key == "xts_marketdata_path":
+                value = normalize_marketdata_path(value)
+        except ValueError as exc:
+            return _error(str(exc))
+        xts_update[key] = value
+    if any(k in data for k in ("xts_base_url", "xts_marketdata_path")) and not xts_specs:
+        return _error(f"{name} does not use XTS server settings.")
+
+    if not has_keys and redirect_url is None and not xts_update:
         return _error("Nothing to save. Enter a new value to replace a saved one.")
-    if resolve(broker) is None:
+    if resolve(broker) is None and (has_keys or not xts_update):
         missing = next(
             (f for f in entry["fields"] if f["required"] and not values.get(f["key"])), None
         )
@@ -272,7 +348,10 @@ def save_broker(broker):
         if refusal:
             return _error(refusal, 409)
 
-    if broker == env_broker():
+    if not has_keys and redirect_url is None and xts_update:
+        # Only the XTS server settings changed: the keys are left as they are.
+        pass
+    elif broker == env_broker():
         updates = {FIELD_ENV_VARS[f]: v for f, v in values.items() if v}
         if redirect_url is not None:
             updates["REDIRECT_URL"] = redirect_url or default_redirect_url(broker)
@@ -295,6 +374,16 @@ def save_broker(broker):
         ok, message = save_broker_keys(broker, values, stored_redirect)
         if not ok:
             return _error(message, 400 if "Enter the API key" in message else 500)
+
+    if xts_update:
+        from database.broker_keys_db import save_xts_settings
+
+        if not save_xts_settings(
+            broker,
+            xts_update.get("xts_base_url"),
+            xts_update.get("xts_marketdata_path"),
+        ):
+            return _error("The XTS server settings were not saved. Try again.", 500)
 
     if has_keys and live_broker() == broker:
         from blueprints.auth import end_broker_session_keeping_this_browser

@@ -68,6 +68,7 @@ _CALLBACK_PATTERN = re.compile(r"/([^/]+)/callback$")
 
 #: Display names for messages a trader reads.
 BROKER_NAMES = {
+    "aetram": "Aetram Trades",
     "fivepaisa": "5 Paisa",
     "fivepaisaxts": "5 Paisa (XTS)",
     "aliceblue": "Alice Blue",
