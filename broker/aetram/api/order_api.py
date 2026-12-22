@@ -251,6 +251,12 @@ def place_order_api(data, auth):
         else:
             newdata[key] = _as_number(value)
 
+    # Log the final normalized request body passed to XTS; never log auth headers.
+    logger.info(
+        "Aetram XTS POST /orders payload: %s",
+        json.dumps(newdata, sort_keys=True, ensure_ascii=False),
+    )
+
     # Make the request using the shared client
     response = client.post(f"{INTERACTIVE_URL}/orders", headers=headers, json=newdata)
 
