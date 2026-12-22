@@ -1,31 +1,39 @@
 # Mapping OpenAlgo API Request https://openalgo.in/docs
 # Mapping aetram Broking Parameters https://symphonyfintech.com/xts-trading-front-end-api/
 
-from database.token_db import get_br_symbol, get_token
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+def _as_number(value, default=0):
+    """Return a JSON number for XTS price/quantity fields."""
+    if value in (None, ""):
+        return default
+    text = str(value).strip()
+    if text.isdecimal() or (text.startswith("-") and text[1:].isdecimal()):
+        return int(text)
+    number = float(value)
+    return int(number) if number.is_integer() else number
 
 
 def transform_data(data, token):
     """
     Transforms the new API request structure to the current expected structure.
     """
-    symbol = get_br_symbol(data["symbol"], data["exchange"])
-    # token = get_token(data['symbol'], data['exchange'])
-    # logger.info(f"token: {token}")
-    # Basic mapping
+    # XTS expects numeric instrument, quantity, and price values in the JSON
+    # body (not numeric strings).
     transformed = {
         "exchangeSegment": map_exchange(data["exchange"]),
-        "exchangeInstrumentID": token,
+        "exchangeInstrumentID": _as_number(token),
         "productType": map_product_type(data["product"]),
         "orderType": map_order_type(data["pricetype"]),
         "orderSide": data["action"].upper(),
         "timeInForce": "DAY",
-        "disclosedQuantity": data.get("disclosed_quantity", "0"),
-        "orderQuantity": data["quantity"],
-        "limitPrice": data.get("price", "0"),
-        "stopPrice": data.get("trigger_price", "0"),
+        "disclosedQuantity": int(data.get("disclosed_quantity") or 0),
+        "orderQuantity": int(data["quantity"]),
+        "limitPrice": _as_number(data.get("price")),
+        "stopPrice": _as_number(data.get("trigger_price")),
         "orderUniqueIdentifier": "openalgo",
     }
     logger.info(f"transformed data: {transformed}")
@@ -37,10 +45,10 @@ def transform_modify_order_data(data, token):
         "appOrderID": data["orderid"],
         "modifiedProductType": map_product_type(data["product"]),
         "modifiedOrderType": map_order_type(data["pricetype"]),
-        "modifiedOrderQuantity": data["quantity"],
-        "modifiedDisclosedQuantity": data.get("disclosed_quantity", "0"),
-        "modifiedLimitPrice": data["price"],
-        "modifiedStopPrice": data.get("trigger_price", "0"),
+        "modifiedOrderQuantity": int(data["quantity"]),
+        "modifiedDisclosedQuantity": int(data.get("disclosed_quantity") or 0),
+        "modifiedLimitPrice": _as_number(data.get("price")),
+        "modifiedStopPrice": _as_number(data.get("trigger_price")),
         "modifiedTimeInForce": "DAY",
         "orderUniqueIdentifier": "openalgo",
     }

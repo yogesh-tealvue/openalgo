@@ -8,6 +8,7 @@ import httpx
 
 from broker.aetram.baseurl import INTERACTIVE_URL
 from broker.aetram.mapping.transform_data import (
+    _as_number,
     map_product_type,
     reverse_map_product_type,
     transform_data,
@@ -153,8 +154,13 @@ def _xts_message(data, fallback):
     """The reason XTS gave for an answer, or ``fallback`` when it gave none."""
     if isinstance(data, dict):
         reason = str(data.get("description") or data.get("message") or "").strip()
+        code = str(data.get("code") or "").strip()
+        if reason and code:
+            return f"{code}: {reason}"
         if reason:
             return reason
+        if code:
+            return code
     return fallback
 
 
@@ -227,26 +233,74 @@ def place_order_api(data, auth):
     # Get the shared httpx client with connection pooling
     client = get_httpx_client()
 
+    # Direct instrument-ID callers bypass transform_data; normalize the XTS
+    # numeric fields here as well so both entry paths send the same JSON types.
+    newdata = dict(newdata)
+    for key in (
+        "exchangeInstrumentID",
+        "disclosedQuantity",
+        "orderQuantity",
+        "limitPrice",
+        "stopPrice",
+    ):
+        value = newdata.get(key)
+        if value in (None, ""):
+            value = 0
+        if key in {"exchangeInstrumentID", "disclosedQuantity", "orderQuantity"}:
+            newdata[key] = int(value)
+        else:
+            newdata[key] = _as_number(value)
+
     # Make the request using the shared client
     response = client.post(f"{INTERACTIVE_URL}/orders", headers=headers, json=newdata)
-
-    # Add status attribute for compatibility
-    response.status = response.status_code
 
     # Parse the JSON response
     try:
         response_data = response.json()
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, ValueError):
         response_data = {
             "error": "Invalid JSON response from server",
             "raw_response": response.text,
         }
 
-    orderid = (
-        response_data.get("result", {}).get("AppOrderID")
-        if response_data.get("type") == "success"
-        else None
+    if not isinstance(response_data, dict):
+        response_data = {"raw_response": response_data}
+
+    result = response_data.get("result")
+    orderid = result.get("AppOrderID") if isinstance(result, dict) else None
+    accepted = (
+        response.status_code == 200
+        and response_data.get("type") == "success"
+        and orderid not in (None, "")
     )
+
+    # OpenAlgo's generic order service consumes ``res.status``. Do not report
+    # an HTTP-200 XTS error or a success body without AppOrderID as placed.
+    response.status = response.status_code if accepted else (
+        response.status_code if response.status_code != 200 else 502
+    )
+    if not accepted:
+        if response.status_code == 200 and response_data.get("type") == "success":
+            fallback = (
+                "XTS reported order success but did not return result.AppOrderID; "
+                "the order state is ambiguous, check the XTS order book before retrying"
+            )
+        elif response.status_code == 200:
+            fallback = "XTS returned HTTP 200 without a successful order result"
+        else:
+            fallback = f"XTS order request failed with HTTP {response.status_code}"
+        response_data["message"] = (
+            f"XTS HTTP {response.status_code}: {_xts_message(response_data, fallback)}"
+        )
+        logger.warning(
+            "Aetram XTS order rejected: http_status=%s type=%s code=%s "
+            "description=%s response=%s",
+            response.status_code,
+            response_data.get("type"),
+            response_data.get("code"),
+            response_data.get("description"),
+            json.dumps(response_data, default=str, ensure_ascii=False),
+        )
 
     return response, response_data, orderid
 
