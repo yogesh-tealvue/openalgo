@@ -17,7 +17,7 @@ from broker.aetram.mapping.transform_data import (
 from database.auth_db import get_auth_token
 from database.token_db import get_br_symbol, get_symbol, get_token
 from utils.httpx_client import get_httpx_client
-from utils.logging import get_logger
+from utils.logging import AETRAM_XTS_ORDER_PAYLOAD, get_logger
 from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
 from utils.smart_order_guard import PositionBookCache, SymbolLocks
 from utils.xts_order_data import exact_order_id
@@ -255,6 +255,7 @@ def place_order_api(data, auth):
     logger.info(
         "Aetram XTS POST /orders payload: %s",
         json.dumps(newdata, sort_keys=True, ensure_ascii=False),
+        extra={AETRAM_XTS_ORDER_PAYLOAD: True},
     )
 
     # Make the request using the shared client

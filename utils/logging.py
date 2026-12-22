@@ -455,6 +455,48 @@ class JSONErrorFormatter(logging.Formatter):
 #: marks its approvals, reuse detections and sign-outs this way: its design relies on them
 #: showing on Diagnostics in place of alerts.
 DIAGNOSTICS = "openalgo_diagnostics"
+AETRAM_XTS_ORDER_PAYLOAD = "aetram_xts_order_payload"
+AETRAM_XTS_ORDER_PAYLOAD_LOG = "aetram_xts_orders.jsonl"
+
+
+def aetram_xts_payload_log_path() -> Path:
+    """The dedicated, payload-only XTS order log used by the Logs UI."""
+    return Path(os.getenv("LOG_DIR", "log")) / AETRAM_XTS_ORDER_PAYLOAD_LOG
+
+
+class AetramOrderPayloadFilter(logging.Filter):
+    """Allow only order records explicitly tagged for the Aetram payload tail."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return getattr(record, AETRAM_XTS_ORDER_PAYLOAD, False) is True
+
+
+class AetramOrderPayloadFormatter(logging.Formatter):
+    """Write payload entries as JSONL, parsing the already-redacted log message."""
+
+    _PREFIX = "Aetram XTS POST /orders payload: "
+
+    def format(self, record: logging.LogRecord) -> str:
+        message = record.getMessage()
+        raw_payload = (
+            message[len(self._PREFIX) :]
+            if message.startswith(self._PREFIX)
+            else message
+        )
+        try:
+            payload = json.loads(raw_payload)
+        except (json.JSONDecodeError, TypeError):
+            payload = {"raw": raw_payload}
+        return json.dumps(
+            {
+                "timestamp": datetime.fromtimestamp(record.created)
+                .astimezone()
+                .isoformat(timespec="seconds"),
+                "payload": payload,
+            },
+            ensure_ascii=False,
+            default=str,
+        )
 
 
 class DiagnosticsLevelFilter(logging.Filter):
@@ -552,6 +594,22 @@ def setup_logging():
     # Truncate to last 1000 entries on startup to prevent unbounded growth
     errors_dir = Path(log_dir)
     errors_dir.mkdir(exist_ok=True)
+
+    # This separate file is intentionally limited to tagged XTS order payloads;
+    # the authenticated Logs UI can tail it without exposing general app logs.
+    payload_handler = TimedRotatingFileHandler(
+        filename=str(aetram_xts_payload_log_path()),
+        when="midnight",
+        interval=1,
+        backupCount=log_retention,
+        encoding="utf-8",
+    )
+    payload_handler.setLevel(logging.INFO)
+    payload_handler.setFormatter(AetramOrderPayloadFormatter())
+    payload_handler.addFilter(AetramOrderPayloadFilter())
+    payload_handler.addFilter(sensitive_filter)
+    root_logger.addHandler(payload_handler)
+
     errors_file = errors_dir / "errors.jsonl"
     try:
         if errors_file.exists() and errors_file.stat().st_size > 0:

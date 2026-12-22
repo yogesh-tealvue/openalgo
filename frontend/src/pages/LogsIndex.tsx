@@ -23,6 +23,14 @@ export default function LogsIndex() {
       countLabel: 'orders',
     },
     {
+      title: 'Aetram XTS Payloads',
+      description: 'Tail final order request payloads prepared for Aetram XTS',
+      icon: Activity,
+      href: '/logs/aetram-xts',
+      color: 'bg-indigo-500',
+      countLabel: 'broker payloads',
+    },
+    {
       title: 'Sandbox Logs',
       description: 'Track and test your trading strategies before going live',
       icon: FlaskConical,

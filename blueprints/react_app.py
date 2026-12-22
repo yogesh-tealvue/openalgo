@@ -827,6 +827,12 @@ def react_logs_live():
     return serve_react_app()
 
 
+# Aetram XTS order payload tail
+@react_bp.route("/logs/aetram-xts", strict_slashes=False)
+def react_logs_aetram_xts():
+    return serve_react_app()
+
+
 # Sandbox Logs (Analyzer)
 @react_bp.route("/logs/sandbox", strict_slashes=False)
 def react_logs_sandbox():

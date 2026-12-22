@@ -63,6 +63,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/telegram/analytics': 'Telegram Analytics',
   '/logs': 'Logs',
   '/logs/live': 'Live Logs',
+  '/logs/aetram-xts': 'Aetram XTS Payloads',
   '/logs/sandbox': 'Sandbox Logs',
   '/logs/security': 'Security',
   '/logs/traffic': 'Traffic',

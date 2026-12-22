@@ -162,6 +162,7 @@ const WebhookChannelSetup = lazy(() => import('@/pages/alerts/WebhookChannelSetu
 // Logs & Monitoring pages
 const LogsIndex = lazy(() => import('@/pages/LogsIndex'))
 const LiveLogs = lazy(() => import('@/pages/Logs'))
+const AetramXtsPayloads = lazy(() => import('@/pages/AetramXtsPayloads'))
 const SecurityDashboard = lazy(() => import('@/pages/monitoring/SecurityDashboard'))
 const TrafficDashboard = lazy(() => import('@/pages/monitoring/TrafficDashboard'))
 const LatencyDashboard = lazy(() => import('@/pages/monitoring/LatencyDashboard'))
@@ -319,6 +320,7 @@ function App() {
                 {/* Phase 7: Logs & Monitoring */}
                 <Route path="/logs" element={<LogsIndex />} />
                 <Route path="/logs/live" element={<LiveLogs />} />
+                <Route path="/logs/aetram-xts" element={<AetramXtsPayloads />} />
                 <Route path="/logs/sandbox" element={<Analyzer />} />
                 <Route path="/logs/security" element={<SecurityDashboard />} />
                 <Route path="/logs/traffic" element={<TrafficDashboard />} />

@@ -3,6 +3,7 @@
 import csv
 import io
 import json
+from collections import deque
 
 from datetime import datetime
 
@@ -11,12 +12,37 @@ from flask import Blueprint, Response, jsonify, redirect, render_template, reque
 from sqlalchemy import func
 
 from database.apilog_db import OrderLog
-from utils.logging import get_logger
+from utils.logging import aetram_xts_payload_log_path, get_logger
 from utils.session import check_session_validity
 
 logger = get_logger(__name__)
 
 log_bp = Blueprint("log_bp", __name__, url_prefix="/logs")
+
+
+def read_aetram_xts_payload_tail(limit=100):
+    """Return the newest structured entries from the dedicated XTS payload log."""
+    log_path = aetram_xts_payload_log_path()
+    paths = sorted(log_path.parent.glob(f"{log_path.name}.*"))
+    if log_path.exists():
+        paths.append(log_path)
+
+    entries = deque(maxlen=limit)
+    for path in paths:
+        try:
+            with path.open("r", encoding="utf-8") as log_file:
+                for line in log_file:
+                    try:
+                        entry = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(entry, dict) and isinstance(entry.get("payload"), dict):
+                        entries.append(entry)
+        except OSError:
+            # Rotation may move a file while the UI is polling.
+            continue
+
+    return list(entries)
 
 
 def sanitize_request_data(data):
@@ -253,6 +279,21 @@ def view_logs():
             start_date=None,
             end_date=None,
         )
+
+
+@log_bp.route("/api/aetram-xts-payloads")
+@check_session_validity
+def aetram_xts_payloads():
+    """Read the latest entries from the payload-only XTS order log."""
+    try:
+        limit = int(request.args.get("limit", 100))
+    except (TypeError, ValueError):
+        return jsonify({"error": "limit must be an integer"}), 400
+
+    limit = max(1, min(limit, 500))
+    response = jsonify({"entries": read_aetram_xts_payload_tail(limit)})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @log_bp.route("/export")
