@@ -64,6 +64,7 @@ def get_depth_with_auth(
     symbol: str,
     exchange: str,
     user_id: str | None = None,
+    username: str | None = None,
 ) -> tuple[bool, dict[str, Any], int]:
     """
     Get market depth for a symbol using provided auth tokens.
@@ -92,8 +93,12 @@ def get_depth_with_auth(
         return False, {"status": "error", "message": "Broker-specific module not found"}, 404
 
     try:
+        if (broker or "").lower() == "aetram":
+            data_handler = broker_module.BrokerData(
+                auth_token, feed_token, user_id, username
+            )
         # Initialize broker's data handler based on broker's requirements
-        if hasattr(broker_module.BrokerData.__init__, "__code__"):
+        elif hasattr(broker_module.BrokerData.__init__, "__code__"):
             # Check number of parameters the broker's __init__ accepts
             param_count = broker_module.BrokerData.__init__.__code__.co_argcount
             if param_count > 3:  # More than self, auth_token, and feed_token
@@ -155,6 +160,11 @@ def get_depth(
         else:
             return False, {"status": "error", "message": "Invalid openalgo apikey"}, 403
 
+        # Preserve the OpenAlgo owner for Aetram feed-token persistence,
+        # separately from the broker's account user id.
+        username = (
+            verify_api_key(api_key) if (broker_name or "").lower() == "aetram" else None
+        )
         # Get user_id from auth database
         extracted_user_id = None
         try:
@@ -169,7 +179,13 @@ def get_depth(
             logger.warning(f"Could not fetch user_id: {e}")
 
         return get_depth_with_auth(
-            AUTH_TOKEN, FEED_TOKEN, broker_name, symbol, exchange, extracted_user_id
+            AUTH_TOKEN,
+            FEED_TOKEN,
+            broker_name,
+            symbol,
+            exchange,
+            extracted_user_id,
+            username=username,
         )
 
     # Case 2: Direct internal call with auth_token and broker

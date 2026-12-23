@@ -9,15 +9,20 @@ import pytz
 from broker.aetram.api.auth_api import get_feed_token as refresh_feed_token
 from broker.aetram.baseurl import MARKET_DATA_URL
 from broker.aetram.database.master_contract_db import SymToken, db_session
-from database.auth_db import get_feed_token
 from database.token_db import get_br_symbol, get_brexchange, get_oa_symbol
 from utils.httpx_client import get_httpx_client
+from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
 
 # Configure logging
 logger = get_logger(__name__)
+
+# A feed-token refresh logs in to Aetram and can invalidate the current
+# market-data session. Serialize refreshes and adopt a token another request
+# has already stored instead of logging in once per concurrent REST request.
+_feed_token_refresh_locks = KeyedLocks(name="Aetram feed-token refresh")
 
 
 def get_api_response(endpoint, auth, method="GET", payload="", feed_token=None, params=None):
@@ -79,11 +84,12 @@ def get_api_response(endpoint, auth, method="GET", payload="", feed_token=None, 
 
 
 class BrokerData:
-    def __init__(self, auth_token, feed_token=None, user_id=None):
+    def __init__(self, auth_token, feed_token=None, user_id=None, username=None):
         """Initialize Aetram Trades data handler with authentication token"""
         self.auth_token = auth_token
         self.feed_token = feed_token
         self.user_id = user_id
+        self.username = username
 
         # Map common timeframe format to Aetram Trades intervals
         self.timeframe_map = {
@@ -99,20 +105,49 @@ class BrokerData:
         }
 
     def _refresh_feed_token(self):
-        """Refresh the feed token when it expires"""
-        try:
-            new_feed_token, user_id, error = refresh_feed_token()
-            if error:
-                logger.error(f"Failed to refresh feed token: {error}")
-                return False
-            self.feed_token = new_feed_token
-            if user_id:
-                self.user_id = user_id
-            logger.info("Feed token refreshed successfully")
-            return True
-        except Exception as e:
-            logger.error(f"Error refreshing feed token: {e}")
+        """Refresh once per stored broker session and keep the websocket in sync."""
+        if not self.username:
+            logger.error(
+                "Cannot refresh the Aetram feed token without the OpenAlgo session owner"
+            )
             return False
+
+        with _feed_token_refresh_locks.hold(self.username):
+            try:
+                from database.auth_db import get_feed_token, update_feed_token
+
+                # Another request may already have refreshed and persisted the
+                # shared token while this handler was waiting for the lock.
+                stored_token = get_feed_token(self.username, bypass_cache=True)
+                if stored_token and stored_token != self.feed_token:
+                    self.feed_token = stored_token
+                    logger.info("Using feed token refreshed by another Aetram request")
+                    return True
+
+                new_feed_token, user_id, error = refresh_feed_token()
+                if error or not new_feed_token:
+                    logger.error(f"Failed to refresh feed token: {error or 'No token returned'}")
+                    return False
+
+                if not update_feed_token(
+                    self.username, self.auth_token, new_feed_token
+                ):
+                    # Do not use a token from a refresh that lost a race with
+                    # re-login; use the currently stored session instead.
+                    stored_token = get_feed_token(self.username, bypass_cache=True)
+                    if not stored_token:
+                        logger.error("Could not persist the refreshed Aetram feed token")
+                        return False
+                    new_feed_token = stored_token
+
+                self.feed_token = new_feed_token
+                if user_id:
+                    self.user_id = user_id
+                logger.info("Feed token refreshed and synchronized with the Aetram session")
+                return True
+            except Exception as e:
+                logger.error(f"Error refreshing feed token: {e}")
+                return False
 
     def _get_instrument_token(self, symbol: str, exchange: str) -> tuple:
         """

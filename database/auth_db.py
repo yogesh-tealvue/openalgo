@@ -1219,6 +1219,7 @@ def get_auth_token_dbquery(name):
 
     Args:
         name: The user identifier (username) to look up.
+        bypass_cache: Query the database instead of returning a cached token.
 
     Returns:
         The ``Auth`` ORM instance if a valid record exists,
@@ -1243,7 +1244,7 @@ def get_auth_token_dbquery(name):
         return None
 
 
-def get_feed_token(name):
+def get_feed_token(name, bypass_cache: bool = False):
     """Get the feed token for a user.
 
     Args:
@@ -1258,13 +1259,16 @@ def get_feed_token(name):
         return None
 
     cache_key = f"feed-{name}"
-    cached = feed_token_cache.get(cache_key, MISSING)
-    if cached is not MISSING and cached is not None:
-        record = _as_record(cached)
-        if record is not None and not record.is_revoked:
-            return decrypt_token(record.feed_token) if record.feed_token else None
+    if bypass_cache:
         feed_token_cache.pop(cache_key, None)
-        return None
+    else:
+        cached = feed_token_cache.get(cache_key, MISSING)
+        if cached is not MISSING and cached is not None:
+            record = _as_record(cached)
+            if record is not None and not record.is_revoked:
+                return decrypt_token(record.feed_token) if record.feed_token else None
+            feed_token_cache.pop(cache_key, None)
+            return None
 
     generation = _generation(feed_token_cache)
     auth_obj = get_feed_token_dbquery(name)
@@ -1273,6 +1277,44 @@ def get_feed_token(name):
         _fill(feed_token_cache, cache_key, record, generation)
         return decrypt_token(record.feed_token) if record.feed_token else None
     return None
+
+
+def update_feed_token(name: str, expected_auth_token: str, feed_token: str) -> bool:
+    """Replace a user's feed token only while their broker session is unchanged.
+
+    Feed-token refreshes can happen concurrently with a broker re-login. This
+    conditional write prevents a refresh for the previous session from
+    replacing the feed token belonging to the newly logged-in session.
+    """
+    if not name or not expected_auth_token or not feed_token:
+        return False
+
+    with _commit_lock:
+        auth_obj = Auth.query.filter_by(name=name).first()
+        if auth_obj is None or auth_obj.is_revoked:
+            return False
+        try:
+            current_auth_token = decrypt_token(auth_obj.auth) if auth_obj.auth else None
+        except Exception:
+            current_auth_token = None
+        if current_auth_token != expected_auth_token:
+            logger.info("Skipped Aetram feed-token update because the broker session changed")
+            return False
+        result = _store_auth(
+            name,
+            current_auth_token,
+            auth_obj.broker,
+            feed_token,
+            auth_obj.user_id,
+            False,
+        )
+
+    if result is None:
+        return False
+    auth_id, after = result
+    if after is not None:
+        after()
+    return bool(auth_id)
 
 
 def get_feed_token_dbquery(name):

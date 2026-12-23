@@ -2,7 +2,7 @@ import importlib
 from collections.abc import Mapping
 from typing import Any
 
-from database.auth_db import get_auth_token_broker
+from database.auth_db import get_auth_token_broker, verify_api_key
 from database.token_db import get_token
 from services.broker_busy import BrokerBusyError, broker_busy_result
 from utils.constants import VALID_EXCHANGES
@@ -97,7 +97,12 @@ def import_broker_module(broker_name: str) -> Any | None:
 
 
 def get_quotes_with_auth(
-    auth_token: str, feed_token: str | None, broker: str, symbol: str, exchange: str
+    auth_token: str,
+    feed_token: str | None,
+    broker: str,
+    symbol: str,
+    exchange: str,
+    username: str | None = None,
 ) -> tuple[bool, dict[str, Any], int]:
     """
     Get real-time quotes for a symbol using provided auth tokens.
@@ -125,8 +130,12 @@ def get_quotes_with_auth(
         return False, {"status": "error", "message": "Broker-specific module not found"}, 404
 
     try:
+        if (broker or "").lower() == "aetram":
+            data_handler = broker_module.BrokerData(
+                auth_token, feed_token, username=username
+            )
         # Initialize broker's data handler based on broker's requirements
-        if hasattr(broker_module.BrokerData.__init__, "__code__"):
+        elif hasattr(broker_module.BrokerData.__init__, "__code__"):
             # Check number of parameters the broker's __init__ accepts
             param_count = broker_module.BrokerData.__init__.__code__.co_argcount
             if param_count > 2:  # More than self and auth_token
@@ -191,7 +200,12 @@ def get_quotes(
         )
         if AUTH_TOKEN is None:
             return False, {"status": "error", "message": "Invalid openalgo apikey"}, 403
-        return get_quotes_with_auth(AUTH_TOKEN, FEED_TOKEN, broker_name, symbol, exchange)
+        username = (
+            verify_api_key(api_key) if (broker_name or "").lower() == "aetram" else None
+        )
+        return get_quotes_with_auth(
+            AUTH_TOKEN, FEED_TOKEN, broker_name, symbol, exchange, username=username
+        )
 
     # Case 2: Direct internal call with auth_token and broker
     elif auth_token and broker:
@@ -210,7 +224,11 @@ def get_quotes(
 
 
 def get_multiquotes_with_auth(
-    auth_token: str, feed_token: str | None, broker: str, symbols: list
+    auth_token: str,
+    feed_token: str | None,
+    broker: str,
+    symbols: list,
+    username: str | None = None,
 ) -> tuple[bool, dict[str, Any], int]:
     """
     Get real-time quotes for multiple symbols using provided auth tokens.
@@ -258,8 +276,12 @@ def get_multiquotes_with_auth(
         return False, {"status": "error", "message": "Broker-specific module not found"}, 404
 
     try:
+        if (broker or "").lower() == "aetram":
+            data_handler = broker_module.BrokerData(
+                auth_token, feed_token, username=username
+            )
         # Initialize broker's data handler based on broker's requirements
-        if hasattr(broker_module.BrokerData.__init__, "__code__"):
+        elif hasattr(broker_module.BrokerData.__init__, "__code__"):
             # Check number of parameters the broker's __init__ accepts
             param_count = broker_module.BrokerData.__init__.__code__.co_argcount
             if param_count > 2:  # More than self and auth_token
@@ -364,7 +386,12 @@ def get_multiquotes(
         )
         if AUTH_TOKEN is None:
             return False, {"status": "error", "message": "Invalid openalgo apikey"}, 403
-        return get_multiquotes_with_auth(AUTH_TOKEN, FEED_TOKEN, broker_name, symbols)
+        username = (
+            verify_api_key(api_key) if (broker_name or "").lower() == "aetram" else None
+        )
+        return get_multiquotes_with_auth(
+            AUTH_TOKEN, FEED_TOKEN, broker_name, symbols, username=username
+        )
 
     # Case 2: Direct internal call with auth_token and broker
     elif auth_token and broker:
