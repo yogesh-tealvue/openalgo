@@ -16,6 +16,7 @@ from broker.aetram.mapping.transform_data import (
 )
 from database.auth_db import get_auth_token
 from database.token_db import get_br_symbol, get_symbol, get_token
+from utils.broker_backpressure import BrokerBusyError
 from utils.httpx_client import get_httpx_client
 from utils.logging import AETRAM_XTS_ORDER_PAYLOAD, get_logger
 from utils.position_read import read_position_book, refuse_smart_order_on_read_failure
@@ -120,7 +121,6 @@ def _get_cached_positions(auth):
 def _invalidate_position_cache(auth):
     """Invalidate the position cache so the next queued order fetches fresh data."""
     _position_cache.invalidate(auth)
-
 
 
 # OpenAlgo exchange -> XTS ExchangeSegment, as the position book reports it.
@@ -283,8 +283,10 @@ def place_order_api(data, auth):
 
     # OpenAlgo's generic order service consumes ``res.status``. Do not report
     # an HTTP-200 XTS error or a success body without AppOrderID as placed.
-    response.status = response.status_code if accepted else (
-        response.status_code if response.status_code != 200 else 502
+    response.status = (
+        response.status_code
+        if accepted
+        else (response.status_code if response.status_code != 200 else 502)
     )
     if not accepted:
         if response.status_code == 200 and response_data.get("type") == "success":
@@ -300,8 +302,7 @@ def place_order_api(data, auth):
             f"XTS HTTP {response.status_code}: {_xts_message(response_data, fallback)}"
         )
         logger.warning(
-            "Aetram XTS order rejected: http_status=%s type=%s code=%s "
-            "description=%s response=%s",
+            "Aetram XTS order rejected: http_status=%s type=%s code=%s description=%s response=%s",
             response.status_code,
             response_data.get("type"),
             response_data.get("code"),
@@ -404,61 +405,152 @@ def place_smartorder_api(data, auth):
 
 
 def close_all_positions(current_api_key, auth):
-    # Fetch the current open positions
+    """Square off every open Aetram position with a market order.
+
+    A position book that could not be read, or a row that cannot be turned
+    into an order, is an error and sends nothing. Each closing order is
+    checked: success is reported only when Aetram accepted every one.
+    """
     AUTH_TOKEN = auth
 
-    positions_response = get_positions(AUTH_TOKEN)
+    try:
+        positions_response = get_positions(AUTH_TOKEN)
+    except BrokerBusyError:
+        raise
+    except Exception:
+        logger.exception("Could not read Aetram positions for close all")
+        return {
+            "status": "error",
+            "message": (
+                "OpenAlgo could not read your Aetram positions, so no closing "
+                "orders were sent. Check the connection and try again."
+            ),
+        }, 502
     logger.debug(f"Open_positions : {positions_response}")
 
-    positions_list = positions_response.get("result", {}).get("positionList", [])
+    if not _position_book_ok(positions_response):
+        reason = _xts_message(positions_response, "no valid position response")
+        return {
+            "status": "error",
+            "message": (
+                f"Aetram did not return your positions ({reason}). "
+                "No closing orders were sent. Check your positions and log in again if needed."
+            ),
+        }, 502
+
+    result = positions_response.get("result")
+    positions_list = result.get("positionList") if isinstance(result, dict) else None
+    if not isinstance(positions_list, list):
+        return {
+            "status": "error",
+            "message": (
+                "Aetram returned an unreadable position list, so no closing orders were sent."
+            ),
+        }, 502
     if not positions_list:
         return {"message": "No Open Positions Found"}, 200
 
-    # If response has positions
-    sent_any = False
-    for position in positions_list:
-        # Skip if net quantity is zero
-        if int(position["Quantity"]) == 0:
+    orders = []
+    try:
+        for position in positions_list:
+            if not isinstance(position, dict):
+                raise TypeError("position row is not an object")
+            quantity = int(position["Quantity"])
+            if quantity == 0:
+                continue
+            # The docs spell it ExchangeInstrumentID; live servers send ...Id.
+            instrument_id = position.get(
+                "ExchangeInstrumentID", position.get("ExchangeInstrumentId")
+            )
+            if instrument_id in (None, ""):
+                raise KeyError("ExchangeInstrumentId")
+            symbol = position.get("TradingSymbol")
+            label = str(symbol) if symbol else f"{position['ExchangeSegment']}:{instrument_id}"
+            orders.append(
+                (
+                    label,
+                    {
+                        "exchangeSegment": position["ExchangeSegment"],
+                        "exchangeInstrumentID": instrument_id,
+                        "productType": position["ProductType"],
+                        "orderType": "MARKET",
+                        "orderSide": "SELL" if quantity > 0 else "BUY",
+                        "timeInForce": "DAY",
+                        "disclosedQuantity": "0",
+                        "orderQuantity": str(abs(quantity)),
+                        "limitPrice": "0",
+                        "stopPrice": "0",
+                        "orderUniqueIdentifier": "openalgo",
+                    },
+                )
+            )
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        logger.exception("Could not prepare Aetram closing orders")
+        return {
+            "status": "error",
+            "message": "Aetram returned an unreadable position, so no closing orders were sent.",
+        }, 502
+
+    if not orders:
+        return {"message": "No Open Positions Found"}, 200
+
+    accepted = 0
+    failures = []
+    for index, (label, payload) in enumerate(orders):
+        if index:
+            time.sleep(_ORDER_REQUEST_GAP_SECONDS)
+        try:
+            res, response, orderid = place_order_api(payload, AUTH_TOKEN)
+        except BrokerBusyError:
+            raise
+        except Exception:
+            logger.exception("Aetram closing order outcome unknown for %s", label)
+            failures.append(f"{label}: no confirmed answer, check the order book before retrying")
+            # An unclear answer may mean the broker received the order.
+            # Stop so the trader can reconcile before any further closing orders.
+            unsent = len(orders) - index - 1
+            if unsent:
+                failures.append(f"{unsent} remaining closing order(s) not sent")
+            break
+
+        # place_order_api sets res.status to 200 only when XTS returned
+        # type success and an AppOrderID.
+        if res is not None and getattr(res, "status", None) == 200 and orderid not in (None, ""):
+            accepted += 1
             continue
 
-        # Determine action based on net quantity
-        action = "SELL" if int(position["Quantity"]) > 0 else "BUY"
-        quantity = abs(int(position["Quantity"]))
+        reason = (
+            str(
+                response.get("message")
+                or _xts_message(response, "broker did not confirm the order")
+            )
+            if isinstance(response, dict)
+            else "broker did not confirm the order"
+        )
+        failures.append(f"{label}: {reason}")
+        status = getattr(res, "status_code", None)
+        explicit_rejection = isinstance(response, dict) and response.get("type") == "error"
+        if (
+            not explicit_rejection
+            or status is None
+            or status >= 500
+            or status == 408
+            or 300 <= status < 400
+        ):
+            failures.append("Check the order book before retrying the unconfirmed closing order")
+            unsent = len(orders) - index - 1
+            if unsent:
+                failures.append(f"{unsent} remaining closing order(s) not sent")
+            break
 
-        exchange_segment = position["ExchangeSegment"]
-        # The docs spell it ExchangeInstrumentID; live servers send ...Id.
-        instrument_id = position.get("ExchangeInstrumentID", position.get("ExchangeInstrumentId"))
-
-        if sent_any:
-            time.sleep(_ORDER_REQUEST_GAP_SECONDS)
-        sent_any = True
-
-        logger.debug(f"Exchange Segment: {exchange_segment}")
-        logger.debug(f"Exchange Instrument ID: {instrument_id}")
-
-        # Prepare the order payload
-        place_order_payload = {
-            "exchangeSegment": exchange_segment,
-            "exchangeInstrumentID": instrument_id,
-            "productType": position["ProductType"],
-            "orderType": "MARKET",
-            "orderSide": action,
-            "timeInForce": "DAY",
-            "disclosedQuantity": "0",
-            "orderQuantity": str(quantity),
-            "limitPrice": "0",
-            "stopPrice": "0",
-            "orderUniqueIdentifier": "openalgo",
-        }
-
-        # Place the order to close the position
-        res, response, orderid = place_order_api(place_order_payload, auth)
-
-        # logger.debug(f"{res}")
-        # logger.debug(f"{response}")
-        # logger.debug(f"{orderid}")
-
-        # Note: Ensure place_order_api handles any errors and logs accordingly
+    if failures:
+        message = (
+            f"Close all did not confirm every order. Broker accepted {accepted} of "
+            f"{len(orders)} closing orders. "
+            + "; ".join(failures)
+            + ". Check your positions and order book before closing again."
+        )
+        return {"status": "error", "message": message}, 502
 
     return {"status": "success", "message": "All Open Positions SquaredOff"}, 200
 
